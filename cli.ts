@@ -11,6 +11,7 @@
  *   bunx --no-install claude-peers-mcp cli status          — Show broker status and all peers
  *   bunx --no-install claude-peers-mcp cli peers           — List all peers
  *   bunx --no-install claude-peers-mcp cli send <id> [--urgency <tier>] <msg> — Send a message to a peer
+ *   bunx --no-install claude-peers-mcp cli check <id> --owner-pid <pid> [--json] — Read and consume a session's mail
  *   bunx --no-install claude-peers-mcp cli doctor [--json] — Diagnose broker, backend, and queue health
  *   bunx --no-install claude-peers-mcp cli ping-siblings   — Ping all sibling brokers and report latency
  *   bunx --no-install claude-peers-mcp cli kill-broker     — Stop the broker daemon
@@ -20,6 +21,8 @@ import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { watchDoorbell } from "./shared/watch-doorbell.ts";
+import { readOwnedToken } from "./shared/check-mail.ts";
+import { formatMessages, type MailRow, messagesJson } from "./shared/format-messages.ts";
 import {
   buildPaneCommandArgs, classifyPaneReadiness, 
   isPidDead, makeSpawnTmuxQuery,pidProbe, resolveChannelPushCap,
@@ -480,6 +483,48 @@ switch (cmd) {
   // slow poll is a safety net for any coalesced/missed event, and we read-after-arm to catch a
   // write that landed during startup. So a dropped event costs at most one poll interval; it is
   // never a missed message.
+  // Read and consume this session's mail from a script, as check_messages does (#143).
+  case "check": {
+    const rest = process.argv.slice(3);
+    let id = "";
+    let json = false;
+    let dbOverride: string | undefined;
+    let ownerPid: number | undefined;
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i];
+      if (a === "--json") json = true;
+      else if (a === "--owner-pid") {
+        const raw = rest[++i];
+        ownerPid = raw && /^\d+$/.test(raw) ? Number(raw) : NaN;
+        if (!Number.isSafeInteger(ownerPid) || ownerPid <= 0) { console.error("--owner-pid requires a positive PID"); process.exit(1); }
+      } else if (a === "--db-path") {
+        dbOverride = rest[++i];
+        if (!dbOverride || dbOverride.startsWith("--")) { console.error("--db-path requires a path"); process.exit(1); }
+      } else if (a?.startsWith("-") || id) {
+        printUsage();
+        process.exit(2);
+      } else id = a ?? "";
+    }
+    if (!id) {
+      console.error("Usage: bunx --no-install claude-peers-mcp cli check <peer-id> --owner-pid <pid> [--db-path <path>] [--json] (or bun cli.ts check from a checkout)");
+      process.exit(1);
+    }
+    const dbPath = dbOverride ?? resolveDoctorDbPath(config?.db_path, process.env.CLAUDE_PEERS_DB, `${homedir()}/.claude-peers.db`);
+    const owned = readOwnedToken(dbPath, id, ownerPid);
+    if (!owned.ok) {
+      console.error(`check refused: ${owned.reason}. ${owned.fix}`);
+      process.exit(1);
+    }
+    try {
+      const result = await brokerFetch<{ messages: MailRow[] }>("/poll-messages", { id }, owned.token);
+      console.log(json ? messagesJson(result.messages) : formatMessages(result.messages));
+    } catch (error) {
+      console.error(`check failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exitCode = 1;
+    }
+    break;
+  }
+
   case "doorbell": {
     const rest = process.argv.slice(3);
     let id = "";
@@ -564,6 +609,7 @@ Commands:
   status          Show broker status and all peers
   peers           List peers
   send <id> [--urgency interrupt|normal|fyi] <msg>  Send a message to a peer
+  check <id> --owner-pid <pid> [--db-path <path>] [--json]  Read and consume this session's mail, as check_messages does
   doorbell <id> [--since <id>] [--timeout <sec>] [--watch] [--db-path <path>] [--owner-pid <pid>] [--exclusive]  Wait for mail that will not push
   doctor [--json]  Diagnose broker, backend, and queue health (exit 0 ok, 1 warnings, 2 failures)
   ping-siblings   Ping each sibling broker and report latency

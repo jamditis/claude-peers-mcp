@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `cli.ts check <id> --owner-pid <pid> [--db-path <path>] [--json]` reads and consumes a session's queued mail from a script. It uses the same consume rule and fields as `check_messages`, so one script call can read events, read mail and acknowledge. It refuses an id registered to another MCP server PID, says why, names the fix and leaves that mail queued (#143).
+
 ### Fixed
 
 - Take over an `--exclusive` doorbell lock whose recorded watcher has exited, as a WSL interop kill leaves for the Windows watcher. The lock now records its start time, and a refusal names the lock, the running process and the command that shows whether that PID is still a doorbell. A watcher whose lock another re-arm replaced exits `3` and leaves that lock (#135).
