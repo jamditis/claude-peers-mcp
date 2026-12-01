@@ -24,9 +24,9 @@ describe("cli check", () => {
     return res.json() as Promise<any>;
   }
 
-  async function cli(args: string[]) {
+  async function cli(args: string[], config = configPath) {
     const child = Bun.spawn([process.execPath, "cli.ts", ...args], {
-      cwd: root, env: { ...process.env, CLAUDE_PEERS_CONFIG: configPath, CLAUDE_PEERS_DB: dbPath },
+      cwd: root, env: { ...process.env, CLAUDE_PEERS_CONFIG: config, CLAUDE_PEERS_DB: dbPath },
       stdout: "pipe", stderr: "pipe", timeout: 5000,
     });
     const [code, stdout, stderr] = await Promise.all([
@@ -84,6 +84,22 @@ describe("cli check", () => {
     const [message] = JSON.parse(out.stdout).messages;
     expect(Object.keys(message).sort()).toEqual(["from_id", "sent_at", "text", "urgency"]);
     expect(message.text).toBe("second");
+  });
+
+  it("reaches the session's broker with --port when the script's config names another", async () => {
+    const elsewhere = join(work, "elsewhere.json");
+    writeFileSync(elsewhere, JSON.stringify({
+      machine: "check-a", tailscale_ip: "127.0.0.1", port: PORT + 1, id_prefix: "chk",
+      siblings: [], allowed_ips: ["127.0.0.1"], db_path: dbPath,
+    }));
+    expect((await cli(["send", recipient.id, "--urgency", "fyi", "via port"])).code).toBe(0);
+    const owner = ["--owner-pid", String(process.pid), "--db-path", dbPath];
+    const wrong = await cli(["check", recipient.id, ...owner], elsewhere);
+    expect(wrong.code).toBe(1);
+    expect(wrong.stderr).toContain(`The broker at http://127.0.0.1:${PORT + 1} does not serve ${dbPath}. Pass --port`);
+    const right = await cli(["check", recipient.id, ...owner, "--port", String(PORT)], elsewhere);
+    expect(right.code).toBe(0);
+    expect(right.stdout).toContain("via port");
   });
 
   it("refuses an id this owner PID does not hold, and leaves its mail queued", async () => {

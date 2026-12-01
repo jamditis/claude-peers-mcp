@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `cli.ts check <id> --owner-pid <pid> [--db-path <path>] [--json]` reads and consumes a session's queued mail from a script. It uses the same consume rule and fields as `check_messages`, so one script call can read events, read mail and acknowledge. It refuses an id registered to another MCP server PID, says why, names the fix and leaves that mail queued (#143).
+- `cli.ts check <id> --owner-pid <pid> [--db-path <path>] [--port <port>] [--json]` reads and consumes a session's queued mail from a script. It uses the same consume rule and fields as `check_messages`, so one script call can read events, read mail and acknowledge. It refuses an id registered to another MCP server PID, says why, names the fix and leaves that mail queued (#143).
 
 ### Fixed
 
