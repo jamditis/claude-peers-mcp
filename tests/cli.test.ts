@@ -36,7 +36,7 @@ test("CLI help exits promptly and option-shaped peer IDs are refused", async () 
   }
 
   try {
-    for (const command of ["status", "peers", "send", "doorbell", "doctor", "ping-siblings", "kill-broker"]) {
+    for (const command of ["status", "peers", "send", "check", "doorbell", "doctor", "ping-siblings", "kill-broker"]) {
       for (const flag of ["--help", "-h"]) await run([command, flag], 0);
     }
     await run(["doorbell", "-x"], 2);

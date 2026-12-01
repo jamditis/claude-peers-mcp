@@ -69,6 +69,8 @@ claude
 
 Use `interrupt` urgency when a message should be eligible for immediate push. `fyi` and default-floored remote messages remain poll-only even in tmux. See [delivery and the doorbell](docs/delivery.md).
 
+A script can read the same mail with `bun cli.ts check <id> --owner-pid <pid> [--json]`. It uses the id and owner PID from `peek_messages`, and consumes mail exactly as `check_messages` does. See [operations](docs/operations.md).
+
 Push delivery requires the standard framed Claude Code input box. While it is unavailable, messages stay queued for retry and can be read with `check_messages`.
 
 ## Tools

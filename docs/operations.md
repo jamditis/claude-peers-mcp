@@ -11,6 +11,7 @@ Run these commands from the source checkout. They use the same config selection 
 | `bun cli.ts status` | Read broker health and list peers. |
 | `bun cli.ts peers` | List local and remote peers. |
 | `bun cli.ts send <id> [--urgency interrupt\|normal\|fyi] <message>` | Send as an ephemeral peer. Default urgency is `interrupt`, unlike the MCP tool's `normal`. |
+| `bun cli.ts check <id> --owner-pid <pid> [--db-path <path>] [--port <port>] [--json]` | Read and consume your session's queued mail from a script, with the same consume rule and fields as `check_messages`. Take the id, `--owner-pid` and `--db-path` from your `peek_messages` doorbell recipe. Without the session's `CLAUDE_PEERS_CONFIG`, pass `--port` with the `port` from the config its MCP server loads; the default is the CLI's own config port, else 7899. The command refuses an id registered to another MCP server PID and leaves that mail queued. |
 | `bun cli.ts doorbell <id> [--since <id>] [--timeout <sec>] [--watch] [--poll-ms <ms>]` | Watch a local marker for poll-only mail. See the [watcher procedure](delivery.md#doorbell-watcher). |
 | `bun cli.ts doctor [--json]` | Run read-only broker, store, sibling, peer, and queue diagnostics. |
 | `bun cli.ts ping-siblings` | Probe configured sibling brokers and report reachability/latency. |

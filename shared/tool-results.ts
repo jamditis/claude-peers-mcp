@@ -1,3 +1,4 @@
+import { formatMessages } from "./format-messages.ts";
 import { formatPeerList } from "./format-peers.ts";
 import { doorbellRecipe } from "./doorbell-session.ts";
 import { handleSendMessageTool } from "./send-message.ts";
@@ -111,22 +112,7 @@ export async function handleTool(name: string, args: unknown, context: ToolConte
       }
       try {
         const result = await brokerFetch<PollMessagesResponse>("/poll-messages", { id: myId });
-        if (result.messages.length === 0) {
-          return {
-            content: [{ type: "text" as const, text: "No new messages." }],
-          };
-        }
-        const lines = result.messages.map(
-          (m) => `From ${m.from_id} (${m.sent_at})${m.urgency === "fyi" ? " [fyi - no reply expected]" : ""}:\n${m.text}`
-        );
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: `${result.messages.length} new message(s):\n\n${lines.join("\n\n---\n\n")}`,
-            },
-          ],
-        };
+        return { content: [{ type: "text" as const, text: formatMessages(result.messages) }] };
       } catch (e) {
         return {
           content: [
