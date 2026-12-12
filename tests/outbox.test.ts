@@ -51,6 +51,10 @@ function outboxRows(): number {
 
 let proxy: ReturnType<typeof Bun.serve> | null = null;
 let dropNextForwardReply = false;
+// While set, every forward gets a 503 without reaching B, so a kept row stays kept.
+let holdForwards = false;
+// Set holdForwards when the next reply is dropped, so the retry waits for the test.
+let holdAfterDrop = false;
 let gossipThroughProxy = 0;
 let forwardIds: string[] = [];
 
@@ -60,6 +64,7 @@ function startProxy(): void {
     async fetch(req) {
       const path = new URL(req.url).pathname;
       const body = await req.text();
+      if (holdForwards && path === "/forward-message") return new Response("held", { status: 503 });
       const res = await fetch(`http://127.0.0.1:${B_PORT}${path}`, {
         method: req.method, headers: { "Content-Type": "application/json" },
         body: req.method === "POST" ? body : undefined,
@@ -71,6 +76,7 @@ function startProxy(): void {
         if (dropNextForwardReply) {
           // B stored the forward; the reply is lost on the way back to A.
           dropNextForwardReply = false;
+          holdForwards = holdAfterDrop;
           return new Response("bad gateway", { status: 502 });
         }
       }
@@ -96,6 +102,8 @@ let oldStub: ReturnType<typeof Bun.serve> | null = null;
 let oldGossip = 0;
 let sender = { id: "", token: "" };
 let recipient = { id: "", token: "" };
+let quitter = { id: "", token: "" };
+let quitterProc: any = null;
 
 async function register(port: number, overrides: Record<string, unknown>): Promise<{ id: string; token: string }> {
   return post(port, "/register", {
@@ -150,17 +158,21 @@ describe("cross-machine outbox", () => {
     }
     sender = await register(A_PORT, { cwd: "/tmp/outbox-a" });
     recipient = await register(B_PORT, { cwd: "/tmp/outbox-b" });
+    // A second live pid: a register with the recipient's pid would replace the recipient.
+    quitterProc = Bun.spawn(["sleep", "60"]);
+    quitter = await register(B_PORT, { cwd: "/tmp/outbox-q", pid: quitterProc.pid });
     // A lists the recipient once B gossips to it, and knows B's protocol once A gossips to B.
     await until(
       () => post(A_PORT, "/list-peers", { scope: "machine", cwd: "/", git_root: null }),
-      (peers: any[]) => peers.some((p) => p.id === recipient.id),
-      "the recipient on A",
+      (peers: any[]) => peers.some((p) => p.id === recipient.id) && peers.some((p) => p.id === quitter.id),
+      "the recipients on A",
     );
     await linkUp();
   }, TEST_TIMEOUT_MS);
 
   afterAll(() => {
     for (const p of procs) p.kill();
+    quitterProc?.kill();
     stopProxy();
     oldStub?.stop(true);
     for (const f of [A_DB, B_DB, "/tmp/config-outbox-a.json", "/tmp/config-outbox-b.json"]) { try { unlinkSync(f); } catch {} }
@@ -190,6 +202,22 @@ describe("cross-machine outbox", () => {
     expect(messages.map((m) => m.text)).toEqual(["first", "second"]);
   }, TEST_TIMEOUT_MS);
 
+  it("tells the sender when the reply was lost and the recipient ended unread", async () => {
+    await linkUp();
+    // B stores the forward; the 502 keeps it on A. The retry waits until the recipient ends.
+    dropNextForwardReply = true;
+    holdAfterDrop = true;
+    expect(await send("stored, reply lost", quitter.id)).toMatchObject({ ok: true, delivery: "kept" });
+    holdAfterDrop = false;
+    await post(B_PORT, "/unregister", { id: quitter.id }, quitter.token);
+    holdForwards = false;
+    await until(() => outboxRows(), (n) => n === 0, "the outbox to empty");
+    const notices = await until(() => poll(A_PORT, sender), (m: any[]) => m.length > 0, "a notice to the sender");
+    expect(notices).toHaveLength(1);
+    expect(notices[0].text).toContain(`Your message to ${quitter.id}`);
+    expect(notices[0].text).toContain("may not have been delivered: that peer has ended");
+  }, TEST_TIMEOUT_MS);
+
   it("removes a kept message whose recipient ended and tells the sender", async () => {
     await linkUp();
     stopProxy();
@@ -200,8 +228,8 @@ describe("cross-machine outbox", () => {
     const notices = await until(() => poll(A_PORT, sender), (m: any[]) => m.length > 0, "a notice to the sender");
     expect(notices).toHaveLength(1);
     expect(notices[0].from_id).toBe("broker@out-a");
-    expect(notices[0].text).toContain(`Not delivered: your message to ${recipient.id}`);
-    expect(notices[0].text).toContain("that peer has ended");
+    expect(notices[0].text).toContain(`Your message to ${recipient.id}`);
+    expect(notices[0].text).toContain("may not have been delivered: that peer has ended");
   }, TEST_TIMEOUT_MS);
 
   it("does not keep a send to a sibling on the previous protocol", async () => {

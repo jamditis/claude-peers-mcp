@@ -1328,7 +1328,7 @@ if (import.meta.main) {
     }
     insertMessage.run(
       `broker@${config.machine}`, row.from_id,
-      `Not delivered: your message to ${row.to_id}, kept since ${row.created_at} while the link to ${row.sibling_machine} was down, was refused because ${reason}.`,
+      `Your message to ${row.to_id}, kept since ${row.created_at} while the link to ${row.sibling_machine} was down, may not have been delivered: ${reason}.`,
       new Date().toISOString(), "normal", pushAfterFor("normal", Date.now(), config.push_delay_ms),
     );
   }
@@ -1349,20 +1349,26 @@ if (import.meta.main) {
     if (body.protocol_version !== PROTOCOL_VERSION) {
       console.error(`[claude-peers broker] Warning: received protocol_version ${body.protocol_version}, expected ${PROTOCOL_VERSION}`);
     }
+    const localTarget = db.query("SELECT id FROM peers WHERE id = ?").get(body.to_id);
+    const recipientLive = Boolean(localTarget) && peerStillLive(body.to_id) && !pendingPeerDeletes.has(body.to_id);
     // A retry of a forward already stored here (its reply was lost) inserts nothing. Check it
-    // before the liveness gate: the recipient may have read the message and ended since. The
-    // answer reports the stored row's state; poll_only stays absent, which the sender reads as
-    // unknown.
+    // before the liveness gate: the recipient may have read the message and ended since.
+    // poll_only stays absent, which the sender reads as unknown.
     const forwardId = body.forward_id;
     const seen = forwardId === undefined ? null : selectForwardSeen.get(forwardId) as { message_id: number } | null;
-    if (seen) return { ok: true, delivery: isMessageDelivered(db, seen.message_id) ? "accepted" : "queued" };
-    const localTarget = db.query("SELECT id FROM peers WHERE id = ?").get(body.to_id);
+    if (seen) {
+      const row = db.query("SELECT delivery_state FROM messages WHERE id = ?").get(seen.message_id) as { delivery_state: string } | null;
+      // A row gone while its recipient lives was delivered and pruned. A row gone with its
+      // recipient was deleted with that peer, perhaps unread, so the sender must hear of it.
+      if (!row) return recipientLive ? { ok: true, delivery: "accepted" } : { ok: false };
+      return { ok: true, delivery: row.delivery_state === "delivered" ? "accepted" : "queued" };
+    }
     // Same gate as the local send route: a stale row for a dead process, or a peer pending
     // deferred deletion (pendingPeerDeletes — logically gone, row kept only for its in-flight
     // lease), is not a valid recipient. Accepting the forward would queue a message the deferred
     // delete or next sweep deletes and hand the originating broker a false ok, so reject it and
     // let the sender learn the peer is gone.
-    if (!localTarget || !peerStillLive(body.to_id) || pendingPeerDeletes.has(body.to_id)) {
+    if (!recipientLive) {
       console.error(`[claude-peers broker] Dropping forwarded message: no live local peer ${body.to_id}`);
       return { ok: false };
     }
