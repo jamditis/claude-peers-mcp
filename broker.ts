@@ -1362,6 +1362,12 @@ if (import.meta.main) {
       const row = db.query("SELECT delivery_state FROM messages WHERE id = ?").get(seen.message_id) as { delivery_state: string } | null;
       // An ended recipient's unread row is gone or goes with the peer (a deferred delete), so the
       // sender must hear of it. A row gone while its recipient lives was delivered and pruned.
+      // Coordinator rulings (Dec. 12, 2026), not to be reopened in this change:
+      // - A queued row the 24 h backstop pruned also reads as delivered here. That backstop drops
+      //   unread mail silently for every message on main; the fix is a sender notice, #149.
+      // - A delivered row pruned after 60 s, then an ended recipient, gets the hedged "may not
+      //   have been delivered" notice. Nothing is lost or duplicated; a stored disposition
+      //   belongs with #149.
       if (!recipientLive && row?.delivery_state !== "delivered") return { ok: false };
       return { ok: true, delivery: !row || row.delivery_state === "delivered" ? "accepted" : "queued" };
     }
