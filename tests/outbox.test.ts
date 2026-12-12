@@ -7,7 +7,9 @@
 
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe as bunDescribe, expect, it } from "bun:test";
-import { unlinkSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, mkdtempSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const describe = bunDescribe.skipIf(process.platform === "win32");
 
@@ -20,6 +22,25 @@ const B_DB = "/tmp/broker-outbox-b.db";
 // Gossip runs every 5 s, so a flush can wait up to one interval after the link returns.
 const WAIT_MS = 8_000;
 const TEST_TIMEOUT_MS = 20_000;
+
+// B runs a tmux stub whose send-keys parks on a fifo, so a test can hold a push in flight.
+const stubDir = mkdtempSync(join(tmpdir(), "outbox-tmux-"));
+const fifo = join(stubDir, "gate.fifo");
+const pushStarted = join(stubDir, "started");
+
+function writeTmuxStub(): void {
+  Bun.spawnSync(["mkfifo", fifo]);
+  const readyPane = readFileSync(new URL("./fixtures/claude-dialogs/question-closed.txt", import.meta.url), "utf8");
+  writeFileSync(join(stubDir, "tmux"),
+    `#!/usr/bin/env bash\n` +
+    `if [ "$1" = "-V" ]; then echo "tmux 3.4"; exit 0; fi\n` +
+    `if [ "$1" = "display-message" ]; then echo node; exit 0; fi\n` +
+    `if [ "$1" = "capture-pane" ]; then printf '%s\\n' '${readyPane}'; exit 0; fi\n` +
+    `echo started > "${pushStarted}"\n` +
+    `cat "${fifo}" > /dev/null\n` +
+    `exit 0\n`);
+  chmodSync(join(stubDir, "tmux"), 0o755);
+}
 
 async function post(port: number, path: string, body: unknown, token?: string): Promise<any> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -145,9 +166,13 @@ describe("cross-machine outbox", () => {
       },
     });
     startProxy();
-    for (const [cfg, db] of [["/tmp/config-outbox-a.json", A_DB], ["/tmp/config-outbox-b.json", B_DB]]) {
+    writeTmuxStub();
+    for (const [cfg, db, path] of [
+      ["/tmp/config-outbox-a.json", A_DB, process.env.PATH],
+      ["/tmp/config-outbox-b.json", B_DB, `${stubDir}:${process.env.PATH}`],
+    ]) {
       procs.push(Bun.spawn(["bun", "broker.ts"], {
-        env: { ...process.env, CLAUDE_PEERS_CONFIG: cfg, CLAUDE_PEERS_DB: db },
+        env: { ...process.env, CLAUDE_PEERS_CONFIG: cfg, CLAUDE_PEERS_DB: db, PATH: path },
         stdout: "ignore", stderr: "ignore",
       }));
     }
@@ -160,7 +185,7 @@ describe("cross-machine outbox", () => {
     recipient = await register(B_PORT, { cwd: "/tmp/outbox-b" });
     // A second live pid: a register with the recipient's pid would replace the recipient.
     quitterProc = Bun.spawn(["sleep", "60"]);
-    quitter = await register(B_PORT, { cwd: "/tmp/outbox-q", pid: quitterProc.pid });
+    quitter = await register(B_PORT, { cwd: "/tmp/outbox-q", pid: quitterProc.pid, tmux_pane: "%7" });
     // A lists the recipient once B gossips to it, and knows B's protocol once A gossips to B.
     await until(
       () => post(A_PORT, "/list-peers", { scope: "machine", cwd: "/", git_root: null }),
@@ -175,6 +200,8 @@ describe("cross-machine outbox", () => {
     quitterProc?.kill();
     stopProxy();
     oldStub?.stop(true);
+    // Free a push a failed test left parked; with no reader, the nonblocking open throws.
+    try { closeSync(openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK)); } catch {}
     for (const f of [A_DB, B_DB, "/tmp/config-outbox-a.json", "/tmp/config-outbox-b.json"]) { try { unlinkSync(f); } catch {} }
   });
 
@@ -209,9 +236,16 @@ describe("cross-machine outbox", () => {
     holdAfterDrop = true;
     expect(await send("stored, reply lost", quitter.id)).toMatchObject({ ok: true, delivery: "kept" });
     holdAfterDrop = false;
+    // A local push to the recipient parks in tmux, so its unregister is a deferred delete: the
+    // stored forward row still exists, unread, while the peer is gone.
+    const local = await register(B_PORT, { cwd: "/tmp/outbox-bs", pid: 7_300_001 });
+    const parked = post(B_PORT, "/send-message", { from_id: local.id, to_id: quitter.id, text: "parked", urgency: "interrupt" }, local.token);
+    await until(() => existsSync(pushStarted), Boolean, "the parked push");
     await post(B_PORT, "/unregister", { id: quitter.id }, quitter.token);
     holdForwards = false;
     await until(() => outboxRows(), (n) => n === 0, "the outbox to empty");
+    writeFileSync(fifo, "go");
+    await parked;
     const notices = await until(() => poll(A_PORT, sender), (m: any[]) => m.length > 0, "a notice to the sender");
     expect(notices).toHaveLength(1);
     expect(notices[0].text).toContain(`Your message to ${quitter.id}`);

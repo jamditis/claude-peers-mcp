@@ -1358,10 +1358,10 @@ if (import.meta.main) {
     const seen = forwardId === undefined ? null : selectForwardSeen.get(forwardId) as { message_id: number } | null;
     if (seen) {
       const row = db.query("SELECT delivery_state FROM messages WHERE id = ?").get(seen.message_id) as { delivery_state: string } | null;
-      // A row gone while its recipient lives was delivered and pruned. A row gone with its
-      // recipient was deleted with that peer, perhaps unread, so the sender must hear of it.
-      if (!row) return recipientLive ? { ok: true, delivery: "accepted" } : { ok: false };
-      return { ok: true, delivery: row.delivery_state === "delivered" ? "accepted" : "queued" };
+      // An ended recipient's unread row is gone or goes with the peer (a deferred delete), so the
+      // sender must hear of it. A row gone while its recipient lives was delivered and pruned.
+      if (!recipientLive && row?.delivery_state !== "delivered") return { ok: false };
+      return { ok: true, delivery: !row || row.delivery_state === "delivered" ? "accepted" : "queued" };
     }
     // Same gate as the local send route: a stale row for a dead process, or a peer pending
     // deferred deletion (pendingPeerDeletes — logically gone, row kept only for its in-flight
