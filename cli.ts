@@ -34,7 +34,8 @@ import {
   partitionSiblings, probeBroker, probeSiblings, readStoredPeers, readStoreFacts, resolveDoctorDbPath, resolvePeerFacts,
   type StoreFacts,
 } from "./shared/doctor.ts";
-import { PROTOCOL_VERSION } from "./shared/types.ts";
+import { describeSendOutcome } from "./shared/format-send.ts";
+import { PROTOCOL_VERSION, type SendResult } from "./shared/types.ts";
 import { urgencyDegradesWarning } from "./shared/urgency.ts";
 
 // Load config once; CLI may run without it for basic commands
@@ -230,14 +231,15 @@ switch (cmd) {
         tmux_pane: null,
         tmux_socket: null,
       });
-      const result = await brokerFetch<{ ok: boolean; error?: string }>("/send-message", {
+      const result = await brokerFetch<SendResult>("/send-message", {
         from_id: reg.id,
         to_id: toId,
         text: msg,
         urgency,
       }, reg.token);
       if (result.ok) {
-        console.log(`Message sent to ${toId}`);
+        // A kept message is not delivered yet; say so instead of "sent".
+        console.log(result.delivery === "kept" ? describeSendOutcome(toId, result) : `Message sent to ${toId}`);
       } else {
         console.error(`Failed: ${result.error}`);
       }

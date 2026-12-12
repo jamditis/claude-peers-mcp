@@ -1273,6 +1273,7 @@ if (import.meta.main) {
     "INSERT INTO outbox (forward_id, sibling_machine, from_id, to_id, text, urgency, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
   );
   const outboxHasRows = db.prepare("SELECT 1 FROM outbox WHERE sibling_machine = ? LIMIT 1");
+  const outboxHasAnyRows = db.prepare("SELECT 1 FROM outbox LIMIT 1");
   const outboxHead = db.prepare("SELECT * FROM outbox WHERE sibling_machine = ? ORDER BY rowid LIMIT 1");
   const deleteOutbox = db.prepare("DELETE FROM outbox WHERE forward_id = ?");
   type OutboxRow = {
@@ -1348,6 +1349,13 @@ if (import.meta.main) {
     if (body.protocol_version !== PROTOCOL_VERSION) {
       console.error(`[claude-peers broker] Warning: received protocol_version ${body.protocol_version}, expected ${PROTOCOL_VERSION}`);
     }
+    // A retry of a forward already stored here (its reply was lost) inserts nothing. Check it
+    // before the liveness gate: the recipient may have read the message and ended since. The
+    // answer reports the stored row's state; poll_only stays absent, which the sender reads as
+    // unknown.
+    const forwardId = body.forward_id;
+    const seen = forwardId === undefined ? null : selectForwardSeen.get(forwardId) as { message_id: number } | null;
+    if (seen) return { ok: true, delivery: isMessageDelivered(db, seen.message_id) ? "accepted" : "queued" };
     const localTarget = db.query("SELECT id FROM peers WHERE id = ?").get(body.to_id);
     // Same gate as the local send route: a stale row for a dead process, or a peer pending
     // deferred deletion (pendingPeerDeletes — logically gone, row kept only for its in-flight
@@ -1366,11 +1374,6 @@ if (import.meta.main) {
     const pushAfter = config.floor_remote_forwards
       ? null
       : pushAfterFor(urgency, Date.now(), config.push_delay_ms);
-    // A retry of a forward already stored here (its reply was lost) inserts nothing. The answer
-    // reports the stored row's state; poll_only stays absent, which the sender reads as unknown.
-    const forwardId = body.forward_id;
-    const seen = forwardId === undefined ? null : selectForwardSeen.get(forwardId) as { message_id: number } | null;
-    if (seen) return { ok: true, delivery: isMessageDelivered(db, seen.message_id) ? "accepted" : "queued" };
     const forwardedRowId = insertForwarded(body, urgency, pushAfter);
     // floor_remote_forwards leaves a forwarded message queued for pull-only retrieval;
     // when the operator disables that floor, a forward can auto-inject into the recipient's
@@ -1497,11 +1500,15 @@ if (import.meta.main) {
           signal: AbortSignal.timeout(3000),
         });
         succeeded = true;
-        // A pre-11 sibling answers { ok } only, so it reads as unable to deduplicate a retry.
-        const reply = await res.json().catch(() => null) as GossipResponse | null;
-        const protocol = typeof reply?.protocol_version === "number" ? reply.protocol_version : 0;
-        siblingProtocols.set(sibling.machine.toLowerCase(), protocol);
-        if (!retiring && protocol >= OUTBOX_PROTOCOL_VERSION) void flushOutbox(sibling);
+        // Only an answered gossip says what the sibling runs; an error reply (a retiring 503)
+        // keeps the protocol learned before. A pre-11 sibling answers { ok } only, so it reads
+        // as unable to deduplicate a retry.
+        if (res.ok) {
+          const reply = await res.json().catch(() => null) as GossipResponse | null;
+          const protocol = typeof reply?.protocol_version === "number" ? reply.protocol_version : 0;
+          siblingProtocols.set(sibling.machine.toLowerCase(), protocol);
+          if (!retiring && protocol >= OUTBOX_PROTOCOL_VERSION) void flushOutbox(sibling);
+        }
       } catch (e) {
         errorMessage = e instanceof Error ? e.message : String(e);
       }
@@ -1534,6 +1541,8 @@ if (import.meta.main) {
   function maybeIdleExit(): void {
     if (IDLE_EXIT_MS <= 0 || retiring) return;
     if (hasWorkInFlight()) return;
+    // A kept message is accepted work: stay up so the next successful gossip can send it.
+    if (outboxHasAnyRows.get()) return;
     cleanStalePeers();
     if (hasRecoverableLocalPeer()) return;
     if (Date.now() - lastActivityAt <= IDLE_EXIT_MS) return;
