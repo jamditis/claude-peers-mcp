@@ -3,6 +3,12 @@ import { describeSendOutcome } from "../shared/format-send.ts";
 import type { SendResult } from "../shared/types.ts";
 
 describe("describeSendOutcome", () => {
+  it("says a kept remote send is not delivered yet", () => {
+    const text = describeSendOutcome("bet-xyz", { ok: true, routed: "remote", delivery: "kept" });
+    expect(text).toContain("not delivered yet");
+    expect(text).toContain("when the link returns");
+  });
+
   it("reports a local pushed message as pushed", () => {
     const result: SendResult = { ok: true, routed: "local", delivery: "accepted" };
     expect(describeSendOutcome("alp-abc", result)).toBe("Sent to alp-abc (pushed)");

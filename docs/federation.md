@@ -73,6 +73,12 @@ Setting `floor_remote_forwards: false` on the **receiving** host allows its brok
 
 Keep the default unless you intend remote senders to inject text into sessions. The floor limits automatic paste; it does not authenticate message authors.
 
+### When a sibling does not answer
+
+If the sibling broker does not answer a forward (a lost link, a timeout or a 5xx), a protocol-11 sender keeps the message in its `outbox` table and the send result says "Kept for <peer>, not delivered yet". After the next successful gossip to that sibling, the broker sends the kept messages oldest first with their original `forward_id`. The receiver inserts each `forward_id` once, so a retry after a lost reply does not deliver twice. If the recipient has ended, the kept message is removed and the sender gets a notice from `broker@<machine>`. `bun cli.ts doctor` reports kept messages per sibling as `OUTBOX_KEPT` (counts and ages only).
+
+A send to a peer that this broker no longer lists (its sibling stopped gossiping for 30 seconds) fails at once and keeps nothing.
+
 ## Security boundary
 
 The broker binds to `0.0.0.0` and checks the request source against `allowed_ips` before serving it. Control-plane POST routes additionally require loopback. Allowlisted siblings can query health and call the federation routes `/gossip` and `/forward-message`.

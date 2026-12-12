@@ -38,7 +38,7 @@ export const MCP_TOOLS = [
   {
     name: "send_message",
     description:
-      "Send a message to another MCP client session by peer ID or session name. Urgency controls delivery: interrupt is due for tmux push now when the recipient has a ready pane; normal (default) queues until they poll or a short deadline passes; fyi is poll-only with no reply expected. A broker can only push into a pane on its own host, so interrupt to a peer on another machine does not push from here: by default it queues on the remote host for that session's next check_messages (a host that opts into remote auto-push pushes it from its own heartbeat instead). The result line says what happened: pushed, a plain local queue, or a remote queue (poll-only, or push-eligible on the remote host).",
+      "Send a message to another MCP client session by peer ID or session name. Urgency controls delivery: interrupt is due for tmux push now when the recipient has a ready pane; normal (default) queues until they poll or a short deadline passes; fyi is poll-only with no reply expected. A broker can only push into a pane on its own host, so interrupt to a peer on another machine does not push from here: by default it queues on the remote host for that session's next check_messages (a host that opts into remote auto-push pushes it from its own heartbeat instead). The result line says what happened: pushed, a plain local queue, or a remote queue (poll-only, or push-eligible on the remote host), or kept on this broker until the link to the remote host returns.",
     inputSchema: SEND_MESSAGE_TOOL_INPUT_SCHEMA,
   },
   {

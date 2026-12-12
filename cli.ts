@@ -34,7 +34,8 @@ import {
   partitionSiblings, probeBroker, probeSiblings, readStoredPeers, readStoreFacts, resolveDoctorDbPath, resolvePeerFacts,
   type StoreFacts,
 } from "./shared/doctor.ts";
-import { PROTOCOL_VERSION } from "./shared/types.ts";
+import { describeSendOutcome } from "./shared/format-send.ts";
+import { FORWARD_TIMEOUT_MS, PROTOCOL_VERSION, type SendResult } from "./shared/types.ts";
 import { urgencyDegradesWarning } from "./shared/urgency.ts";
 
 // Load config once; CLI may run without it for basic commands
@@ -48,7 +49,7 @@ try {
 const BROKER_PORT = config?.port ?? parseInt(process.env.CLAUDE_PEERS_PORT ?? "7899", 10);
 const BROKER_URL = `http://127.0.0.1:${BROKER_PORT}`;
 
-async function brokerFetch<T>(path: string, body?: unknown, token?: string, base = BROKER_URL): Promise<T> {
+async function brokerFetch<T>(path: string, body?: unknown, token?: string, base = BROKER_URL, timeoutMs = 3000): Promise<T> {
   const headers: Record<string, string> = {};
   if (body) headers["Content-Type"] = "application/json";
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -57,7 +58,7 @@ async function brokerFetch<T>(path: string, body?: unknown, token?: string, base
     : Object.keys(headers).length ? { headers } : {};
   const res = await fetch(`${base}${path}`, {
     ...opts,
-    signal: AbortSignal.timeout(3000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) {
     throw new Error(`${res.status}: ${await res.text()}`);
@@ -230,14 +231,17 @@ switch (cmd) {
         tmux_pane: null,
         tmux_socket: null,
       });
-      const result = await brokerFetch<{ ok: boolean; error?: string }>("/send-message", {
+      // Wait past the broker's own forward deadline, so a forward it keeps is reported as kept,
+      // not as a failure the user would retry into a duplicate.
+      const result = await brokerFetch<SendResult>("/send-message", {
         from_id: reg.id,
         to_id: toId,
         text: msg,
         urgency,
-      }, reg.token);
+      }, reg.token, BROKER_URL, FORWARD_TIMEOUT_MS + 5_000);
       if (result.ok) {
-        console.log(`Message sent to ${toId}`);
+        // A kept message is not delivered yet; say so instead of "sent".
+        console.log(result.delivery === "kept" ? describeSendOutcome(toId, result) : `Message sent to ${toId}`);
       } else {
         console.error(`Failed: ${result.error}`);
       }

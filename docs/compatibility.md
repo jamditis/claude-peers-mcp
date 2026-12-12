@@ -136,9 +136,23 @@ does not add a racy per-send health probe or claim remote protocol knowledge.
 
 ## Protocol and upgrade rules
 
-The current broker protocol is 10. A current server retires a local broker below
+The current broker protocol is 11. A current server retires a local broker below
 the required protocol. Protocol 9 to 10 has tests for legacy registrations and
 stored rows without `repo_key`.
+
+Protocol 11 adds the cross-machine outbox. Each mix of sibling brokers works:
+
+| Sender | Receiver | Result when the receiver does not answer |
+| --- | --- | --- |
+| 11 | 11 | The sender keeps the message and sends it after the next successful gossip. The receiver inserts it once. |
+| 11 | 10 or older | The sender reports "Remote broker unreachable" and keeps nothing, as before. The old receiver has no `protocol_version` in its gossip reply, so it cannot deduplicate a retry. |
+| 10 or older | 11 | The forward has no `forward_id`. The receiver inserts it as before. |
+| 10 or older | 10 or older | No change. |
+
+A protocol-11 sender also keeps nothing for a sibling that has not answered a
+gossip since the sender started. `tests/outbox.test.ts` covers a lost reply, a
+link that goes down and returns, an ended recipient, an old receiver, and a peer
+that is no longer listed.
 
 The drained-counter improvement keeps protocol 10 and adds
 `capabilities: { drainedCounter: true }` to `/health`. A default manual watcher

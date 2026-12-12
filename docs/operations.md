@@ -66,7 +66,7 @@ For a reproducible install, delivery, or federation problem, use the [issue form
 
 ## Upgrading
 
-Package version and broker protocol are separate. The current broker protocol is 10. The drained-counter change is additive: `/health` advertises `capabilities.drainedCounter: true`, with no schema migration or protocol bump. The [compatibility contract](compatibility.md#protocol-and-upgrade-rules) covers all four old/new client and broker pairs.
+Package version and broker protocol are separate. The current broker protocol is 11. The drained-counter change is additive: `/health` advertises `capabilities.drainedCounter: true`, with no schema migration or protocol bump. The [compatibility contract](compatibility.md#protocol-and-upgrade-rules) covers all four old/new client and broker pairs.
 
 For a source checkout:
 

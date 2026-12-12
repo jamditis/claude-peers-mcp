@@ -58,6 +58,7 @@ import type {
   ForwardMessageRequest,
   ForwardMessageResponse,
   GossipRequest,
+  GossipResponse,
   ListPeersRequest,
   Message,
   PeekMessagesRequest,
@@ -72,7 +73,9 @@ import type {
   Urgency,
 } from "./shared/types.ts";
 import {
+  FORWARD_TIMEOUT_MS,
   LIST_PEERS_SCOPE_ERROR,
+  OUTBOX_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
   parseListPeersScope,
 } from "./shared/types.ts";
@@ -209,12 +212,17 @@ export function validateControlPlaneBody(path: string, body: unknown): Response 
       return Response.json({ ok: false, error: `${field} is required` }, { status: 400 });
     }
   }
+  // A forward_id keys the receiver's dedupe table; a sender broker makes 32 hex characters.
+  if (path === "/forward-message" && values.forward_id !== undefined
+    && (typeof values.forward_id !== "string" || !/^[0-9a-f]{32}$/.test(values.forward_id))) {
+    return Response.json({ ok: false, error: "forward_id must be 32 lowercase hex characters" }, { status: 400 });
+  }
   return null;
 }
 
-export function resolveTargetBroker(
+export function resolveTargetSibling(
   db: Database, toId: string, siblings: SiblingConfig[]
-): string | null {
+): SiblingConfig | null {
   const remote = db.query("SELECT machine FROM remote_peers WHERE id = ?").get(toId) as
     { machine: string } | null;
   if (!remote) return null;
@@ -224,8 +232,7 @@ export function resolveTargetBroker(
   // compare here silently drops delivery as "Peer not found" while the peer still
   // shows in list_peers. See issue #17.
   const target = remote.machine.toLowerCase();
-  const sibling = siblings.find(s => s.machine.toLowerCase() === target);
-  return sibling?.url ?? null;
+  return siblings.find(s => s.machine.toLowerCase() === target) ?? null;
 }
 
 export type PeerRefResolution =
@@ -411,6 +418,18 @@ if (import.meta.main) {
 
   ensureMessagesTable(db);
   migrateMessagesSchema(db);
+  // Cross-machine outbox (#147). A forward the sibling did not answer stays here, oldest first by
+  // rowid, until a retry after a successful gossip gets an answer. forward_seen is the receiving
+  // side: one row per forward_id already inserted, so a retry after a lost reply is not inserted
+  // twice. forward_seen rows are never pruned: an outbox row can outlive any retention period
+  // during a long link loss, and its retry must still find the seen row.
+  db.run(`CREATE TABLE IF NOT EXISTS outbox (
+    forward_id TEXT PRIMARY KEY, sibling_machine TEXT NOT NULL, from_id TEXT NOT NULL,
+    to_id TEXT NOT NULL, text TEXT NOT NULL, urgency TEXT NOT NULL, created_at TEXT NOT NULL
+  )`);
+  db.run(`CREATE TABLE IF NOT EXISTS forward_seen (
+    forward_id TEXT PRIMARY KEY, message_id INTEGER NOT NULL
+  )`);
   const requeued = resetDeliveringOnStart(db);
   if (requeued > 0) console.error(`[claude-peers broker] requeued ${requeued} orphaned delivering row(s) on start`);
 
@@ -695,7 +714,6 @@ if (import.meta.main) {
   // --- Delivery context ---
   const LEASE_MS = 5_000;        // > the 2s tmux attempt timeout
   const TMUX_TIMEOUT_MS = 2_000;
-  const FORWARD_TIMEOUT_MS = 5_000; // abort bound on an outbound cross-machine forward fetch
   const MAX_HEARTBEAT_DRAIN = 50; // upper bound on tmux attempts per heartbeat; one attempt may be a batch
   const DEFERRAL_ESCALATION_CAP = DEFAULT_DEFERRAL_ESCALATION_CAP; // not-ready deferrals before a stuck pane escalates (#42)
   const PUSH_FAILURE_DEMOTION_CAP = DEFAULT_PUSH_FAILURE_DEMOTION_CAP; // failed pushes of one row before it goes poll-only (#70)
@@ -1180,45 +1198,185 @@ if (import.meta.main) {
       // after the head's succeeded.
       return { ok: true, routed: "local", delivery: isMessageDelivered(db, ownRowId) ? "accepted" : "queued" };
     }
-    const siblingUrl = resolveTargetBroker(db, toId, config.siblings);
-    if (!siblingUrl) return { ok: false, error: `Peer ${body.to_id} not found` };
+    // A remote peer leaves remote_peers when its sibling's gossip stops for REMOTE_TTL_MS, so a
+    // long link loss ends here: the peer is not listed and nothing is kept.
+    const sibling = resolveTargetSibling(db, toId, config.siblings);
+    if (!sibling) return { ok: false, error: `Peer ${body.to_id} not found (not listed on this broker; the message was not kept)` };
+    const forward: KeptForward = {
+      protocol_version: PROTOCOL_VERSION, from_id: body.from_id,
+      to_id: toId, text: body.text, from_machine: config.machine,
+      urgency, forward_id: newForwardId(),
+    };
+    const canKeep = siblingCanDedupe(sibling.machine);
+    // Keep the sender's order: while older mail to this sibling waits, a new send waits behind it.
+    // Rows exist only for a sibling that was on protocol 11, so this holds after a restart too,
+    // before the first gossip reply tells this broker the sibling's protocol again.
+    if (outboxHasRows.get(sibling.machine)) {
+      keepForward(forward, sibling.machine);
+      return { ok: true, routed: "remote", delivery: "kept" };
+    }
     // Mark the forward in flight so a concurrent retire / idle self-exit drains it before
     // exiting (see hasWorkInFlight); the finally clears it whether the fetch resolves, rejects,
     // or aborts.
     inFlightForwards++;
+    let outcome: ForwardOutcome;
+    try {
+      outcome = await postForward(sibling.url, forward);
+    } finally {
+      inFlightForwards--;
+    }
+    if (outcome.kind === "answered") {
+      if (!outcome.result.ok) return { ok: false, error: "Remote broker rejected message (target peer not found)" };
+      return { ok: true, routed: "remote", delivery: outcome.result.delivery ?? "queued", poll_only: outcome.result.poll_only };
+    }
+    if (outcome.kind === "refused") return { ok: false, error: `Remote broker error: ${outcome.status}` };
+    // No answer. Only a sibling that deduplicates by forward_id can take a retry safely: the
+    // forward may have been stored there with its reply lost on the way back.
+    if (!canKeep) return { ok: false, error: "Remote broker unreachable; the message was not kept (that broker has not shown it can deduplicate a retry)" };
+    keepForward(forward, sibling.machine);
+    return { ok: true, routed: "remote", delivery: "kept" };
+  }
+
+  type ForwardOutcome =
+    | { kind: "answered"; result: ForwardMessageResponse }
+    // A 4xx: the sibling read the request and will refuse it again.
+    | { kind: "refused"; status: number }
+    // No answer: a transport error, a timeout, or a 5xx such as a retiring sibling's 503.
+    | { kind: "unanswered" };
+
+  async function postForward(siblingUrl: string, forward: ForwardMessageRequest): Promise<ForwardOutcome> {
     try {
       const res = await fetch(`${siblingUrl}/forward-message`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          protocol_version: PROTOCOL_VERSION, from_id: body.from_id,
-          to_id: toId, text: body.text, from_machine: config.machine,
-          urgency,
-        } satisfies ForwardMessageRequest),
+        body: JSON.stringify(forward),
         signal: AbortSignal.timeout(FORWARD_TIMEOUT_MS),
       });
-      if (!res.ok) return { ok: false, error: `Remote broker error: ${res.status}` };
-      const result = await res.json() as ForwardMessageResponse;
-      if (!result.ok) return { ok: false, error: "Remote broker rejected message (target peer not found)" };
-      return { ok: true, routed: "remote", delivery: result.delivery ?? "queued", poll_only: result.poll_only };
+      if (res.status >= 400 && res.status < 500) return { kind: "refused", status: res.status };
+      if (!res.ok) return { kind: "unanswered" };
+      return { kind: "answered", result: await res.json() as ForwardMessageResponse };
     } catch {
-      return { ok: false, error: "Remote broker unreachable" };
-    } finally {
-      inFlightForwards--;
+      return { kind: "unanswered" };
     }
   }
+
+  function newForwardId(): string {
+    return Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("hex");
+  }
+
+  // The protocol each sibling reported on its last successful gossip reply. A sibling with no
+  // reply yet, or a pre-11 one (its reply has no protocol_version), cannot deduplicate a retry.
+  const siblingProtocols = new Map<string, number>();
+  function siblingCanDedupe(machine: string): boolean {
+    return (siblingProtocols.get(machine.toLowerCase()) ?? 0) >= OUTBOX_PROTOCOL_VERSION;
+  }
+
+  const insertOutbox = db.prepare(
+    "INSERT INTO outbox (forward_id, sibling_machine, from_id, to_id, text, urgency, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  );
+  const outboxHasRows = db.prepare("SELECT 1 FROM outbox WHERE sibling_machine = ? LIMIT 1");
+  const outboxHasAnyRows = db.prepare("SELECT 1 FROM outbox LIMIT 1");
+  const outboxHead = db.prepare("SELECT * FROM outbox WHERE sibling_machine = ? ORDER BY rowid LIMIT 1");
+  const deleteOutbox = db.prepare("DELETE FROM outbox WHERE forward_id = ?");
+  type OutboxRow = {
+    forward_id: string; sibling_machine: string; from_id: string; to_id: string;
+    text: string; urgency: Urgency; created_at: string;
+  };
+
+  type KeptForward = ForwardMessageRequest & { forward_id: string };
+  function keepForward(forward: KeptForward, siblingMachine: string): void {
+    insertOutbox.run(
+      forward.forward_id, siblingMachine, forward.from_id, forward.to_id, forward.text,
+      forward.urgency ?? "interrupt", new Date().toISOString(),
+    );
+  }
+
+  // Send one sibling's outbox, oldest first, until it is empty or the sibling stops answering.
+  // Runs after a successful gossip to that sibling, never on a timer. One flush per sibling at a
+  // time, so a gossip that succeeds during a flush does not start a second one.
+  const flushingSiblings = new Set<string>();
+  async function flushOutbox(sibling: SiblingConfig): Promise<void> {
+    if (flushingSiblings.has(sibling.machine)) return;
+    flushingSiblings.add(sibling.machine);
+    inFlightForwards++;
+    try {
+      for (;;) {
+        if (retiring) return; // the rows stay on disk for the next broker
+        const row = outboxHead.get(sibling.machine) as OutboxRow | null;
+        if (!row) return;
+        const outcome = await postForward(sibling.url, {
+          protocol_version: PROTOCOL_VERSION, from_id: row.from_id, to_id: row.to_id,
+          text: row.text, from_machine: config.machine, urgency: row.urgency, forward_id: row.forward_id,
+        });
+        if (outcome.kind === "unanswered") return; // the next successful gossip tries again
+        deleteOutbox.run(row.forward_id);
+        if (outcome.kind === "refused") reportUndelivered(row, `its host refused it (HTTP ${outcome.status})`);
+        else if (!outcome.result.ok) reportUndelivered(row, "that peer has ended");
+      }
+    } finally {
+      inFlightForwards--;
+      flushingSiblings.delete(sibling.machine);
+    }
+  }
+
+  // A kept message that its host refused must not disappear silently. Tell the sender; if the
+  // sender has ended too, nobody reads a notice, so log the ids (never the text).
+  function reportUndelivered(row: OutboxRow, reason: string): void {
+    const senderLive = db.query("SELECT 1 FROM peers WHERE id = ?").get(row.from_id)
+      && peerStillLive(row.from_id) && !pendingPeerDeletes.has(row.from_id);
+    if (!senderLive) {
+      console.error(`[claude-peers broker] Kept message not delivered and sender ended: from ${row.from_id} to ${row.to_id} on ${row.sibling_machine}, forward ${row.forward_id}`);
+      return;
+    }
+    insertMessage.run(
+      `broker@${config.machine}`, row.from_id,
+      `Your message to ${row.to_id}, kept since ${row.created_at} while the link to ${row.sibling_machine} was down, may not have been delivered: ${reason}.`,
+      new Date().toISOString(), "normal", pushAfterFor("normal", Date.now(), config.push_delay_ms),
+    );
+  }
+
+  const selectForwardSeen = db.prepare("SELECT message_id FROM forward_seen WHERE forward_id = ?");
+  const insertForwardSeen = db.prepare("INSERT INTO forward_seen (forward_id, message_id) VALUES (?, ?)");
+  // The message and its forward_seen row commit together, so a retry finds either both or neither.
+  const insertForwarded = db.transaction(
+    (body: ForwardMessageRequest, urgency: Urgency, pushAfter: number | null): number => {
+      const inserted = insertMessage.run(body.from_id, body.to_id, body.text, new Date().toISOString(), urgency, pushAfter);
+      const id = Number(inserted.lastInsertRowid);
+      if (body.forward_id !== undefined) insertForwardSeen.run(body.forward_id, id);
+      return id;
+    },
+  );
 
   async function handleForwardMessage(body: ForwardMessageRequest): Promise<ForwardMessageResponse> {
     if (body.protocol_version !== PROTOCOL_VERSION) {
       console.error(`[claude-peers broker] Warning: received protocol_version ${body.protocol_version}, expected ${PROTOCOL_VERSION}`);
     }
     const localTarget = db.query("SELECT id FROM peers WHERE id = ?").get(body.to_id);
+    const recipientLive = Boolean(localTarget) && peerStillLive(body.to_id) && !pendingPeerDeletes.has(body.to_id);
+    // A retry of a forward already stored here (its reply was lost) inserts nothing. Check it
+    // before the liveness gate: the recipient may have read the message and ended since.
+    // poll_only stays absent, which the sender reads as unknown.
+    const forwardId = body.forward_id;
+    const seen = forwardId === undefined ? null : selectForwardSeen.get(forwardId) as { message_id: number } | null;
+    if (seen) {
+      const row = db.query("SELECT delivery_state FROM messages WHERE id = ?").get(seen.message_id) as { delivery_state: string } | null;
+      // An ended recipient's unread row is gone or goes with the peer (a deferred delete), so the
+      // sender must hear of it. A row gone while its recipient lives was delivered and pruned.
+      // Coordinator rulings (Dec. 12, 2026), not to be reopened in this change:
+      // - A queued row the 24 h backstop pruned also reads as delivered here. That backstop drops
+      //   unread mail silently for every message on main; the fix is a sender notice, #149.
+      // - A delivered row pruned after 60 s, then an ended recipient, gets the hedged "may not
+      //   have been delivered" notice. Nothing is lost or duplicated; a stored disposition
+      //   belongs with #149.
+      if (!recipientLive && row?.delivery_state !== "delivered") return { ok: false };
+      return { ok: true, delivery: !row || row.delivery_state === "delivered" ? "accepted" : "queued" };
+    }
     // Same gate as the local send route: a stale row for a dead process, or a peer pending
     // deferred deletion (pendingPeerDeletes — logically gone, row kept only for its in-flight
     // lease), is not a valid recipient. Accepting the forward would queue a message the deferred
     // delete or next sweep deletes and hand the originating broker a false ok, so reject it and
     // let the sender learn the peer is gone.
-    if (!localTarget || !peerStillLive(body.to_id) || pendingPeerDeletes.has(body.to_id)) {
+    if (!recipientLive) {
       console.error(`[claude-peers broker] Dropping forwarded message: no live local peer ${body.to_id}`);
       return { ok: false };
     }
@@ -1230,8 +1388,7 @@ if (import.meta.main) {
     const pushAfter = config.floor_remote_forwards
       ? null
       : pushAfterFor(urgency, Date.now(), config.push_delay_ms);
-    const inserted = insertMessage.run(body.from_id, body.to_id, body.text, new Date().toISOString(), urgency, pushAfter);
-    const forwardedRowId = Number(inserted.lastInsertRowid);
+    const forwardedRowId = insertForwarded(body, urgency, pushAfter);
     // floor_remote_forwards leaves a forwarded message queued for pull-only retrieval;
     // when the operator disables that floor, a forward can auto-inject into the recipient's
     // backend like a local send.
@@ -1273,7 +1430,7 @@ if (import.meta.main) {
     return { ok: true, delivery, poll_only: reportedPollOnly(pollOnly, contended) };
   }
 
-  function handleGossip(body: GossipRequest): { ok: boolean } {
+  function handleGossip(body: GossipRequest): GossipResponse {
     if (body.protocol_version !== PROTOCOL_VERSION) {
       console.error(`[claude-peers broker] Warning: gossip protocol_version ${body.protocol_version}, expected ${PROTOCOL_VERSION}`);
     }
@@ -1290,7 +1447,7 @@ if (import.meta.main) {
         [body.machine, ...incomingIds]
       );
     }
-    return { ok: true };
+    return { ok: true, protocol_version: PROTOCOL_VERSION };
   }
 
   // Non-consuming, recipient-scoped read of the caller's own backlog (issue #49). The read
@@ -1347,7 +1504,7 @@ if (import.meta.main) {
       let succeeded = false;
       let errorMessage = "";
       try {
-        await fetch(`${sibling.url}/gossip`, {
+        const res = await fetch(`${sibling.url}/gossip`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1357,6 +1514,15 @@ if (import.meta.main) {
           signal: AbortSignal.timeout(3000),
         });
         succeeded = true;
+        // Only an answered gossip says what the sibling runs; an error reply (a retiring 503)
+        // keeps the protocol learned before. A pre-11 sibling answers { ok } only, so it reads
+        // as unable to deduplicate a retry.
+        if (res.ok) {
+          const reply = await res.json().catch(() => null) as GossipResponse | null;
+          const protocol = typeof reply?.protocol_version === "number" ? reply.protocol_version : 0;
+          siblingProtocols.set(sibling.machine.toLowerCase(), protocol);
+          if (!retiring && protocol >= OUTBOX_PROTOCOL_VERSION) void flushOutbox(sibling);
+        }
       } catch (e) {
         errorMessage = e instanceof Error ? e.message : String(e);
       }
@@ -1389,6 +1555,8 @@ if (import.meta.main) {
   function maybeIdleExit(): void {
     if (IDLE_EXIT_MS <= 0 || retiring) return;
     if (hasWorkInFlight()) return;
+    // A kept message is accepted work: stay up so the next successful gossip can send it.
+    if (outboxHasAnyRows.get()) return;
     cleanStalePeers();
     if (hasRecoverableLocalPeer()) return;
     if (Date.now() - lastActivityAt <= IDLE_EXIT_MS) return;

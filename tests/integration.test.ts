@@ -1694,7 +1694,7 @@ describe("cross-broker send reports the remote delivery disposition", () => {
   }
 
   // Poll broker `port` until a remote peer with the given id shows up via gossip, so
-  // resolveTargetBroker on the originating broker can route the forward.
+  // resolveTargetSibling on the originating broker can route the forward.
   async function waitRemotePeer(port: number, id: string) {
     const start = Date.now();
     while (Date.now() - start < 15_000) {
