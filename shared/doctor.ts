@@ -217,6 +217,8 @@ export interface StoreFacts {
   stalled_leases: StalledLeaseFacts[];
   /** Recipients holding rows whose channel push attempts have stopped making progress. */
   push_capped: Array<{ to_id: string; rows: number }>;
+  /** Cross-machine sends kept for a sibling that did not answer (#147): counts and ages only. */
+  outbox?: Array<{ sibling_machine: string; rows: number; oldest_age_ms: number | null }>;
 }
 
 export interface DoctorFacts {
@@ -463,7 +465,7 @@ export function readStoredPeers(db: Database): StoredPeer[] {
 export function readStoreFacts(db: Database, path: string, nowMs: number, pushCap: number): StoreFacts {
   const facts: StoreFacts = {
     path, integrity: "ok", integrity_detail: "", queues_read: false, read_error: null,
-    queues: [], stalled_leases: [], push_capped: [],
+    queues: [], stalled_leases: [], push_capped: [], outbox: [],
   };
   try {
     const rows = db.query("PRAGMA quick_check").all() as Array<Record<string, string>>;
@@ -565,6 +567,19 @@ export function readStoreFacts(db: Database, path: string, nowMs: number, pushCa
       ).all(pushCap).map((r) => {
         const row = r as { to_id: string; row_count: number };
         return { to_id: row.to_id, rows: row.row_count };
+      });
+    }
+    if (hasTable(db, "outbox")) {
+      facts.outbox = db.query(
+        `SELECT sibling_machine, COUNT(*) AS row_count, MIN(created_at) AS oldest_at FROM outbox
+          GROUP BY sibling_machine ORDER BY sibling_machine`,
+      ).all().map((r) => {
+        const row = r as { sibling_machine: string; row_count: number; oldest_at: string | null };
+        const parsed = row.oldest_at === null ? Number.NaN : Date.parse(row.oldest_at);
+        return {
+          sibling_machine: row.sibling_machine, rows: row.row_count,
+          oldest_age_ms: Number.isFinite(parsed) ? Math.max(0, nowMs - parsed) : null,
+        };
       });
     }
     facts.queues_read = true;
@@ -816,7 +831,7 @@ export function checkSiblings(siblings: SiblingProbeFacts[], expectedProtocol: n
     // config pointing two entries at one URL (a copy-paste, a stale IP another node has taken
     // over) is visible here and nowhere else: gossip would keep filing that host's peers under
     // the wrong name, and every other check would read green.
-    // Case-insensitively, the way resolveTargetBroker compares these very names when routing a
+    // Case-insensitively, the way resolveTargetSibling compares these very names when routing a
     // forward (issue #17: sibling config and gossiped machine name come from independently-edited
     // files, so casing drifts). A case-sensitive compare here would report a mismatch on a pair
     // the broker itself considers a match, sending an operator to fix working federation.
@@ -1043,6 +1058,13 @@ export function checkQueues(
       "delivery.attempts", "Push attempts", "DELIVERY_PUSH_CAP_REACHED", "warn",
       `${rows} queued row(s) across ${s.push_capped.length} recipient(s) have hit the channel push cap, so they are no longer being re-notified.`,
       "Not lost: check_messages still delivers them. Have those sessions poll, or raise CLAUDE_PEERS_CHANNEL_PUSH_CAP.",
+    ));
+  }
+  for (const o of s.outbox ?? []) {
+    checks.push(check(
+      `outbox.${o.sibling_machine}`, `Outbox ${o.sibling_machine}`, "OUTBOX_KEPT", "warn",
+      `${o.rows} message(s) kept for ${o.sibling_machine}, oldest ${formatMs(o.oldest_age_ms)} old. That broker did not answer, so they are not delivered yet.`,
+      "They go after the next successful gossip to that sibling. Check the sibling check above and the link to that host.",
     ));
   }
   return checks;

@@ -13,7 +13,7 @@ import {
   recordGossipResult,
   resolvePeerRef,
   validateControlPlaneBody,
-  resolveTargetBroker,
+  resolveTargetSibling,
   shouldPruneLocalPeer,
   selectGossipPeers,
 } from "../broker.ts";
@@ -574,7 +574,7 @@ describe("recordGossipResult", () => {
   });
 });
 
-describe("resolveTargetBroker", () => {
+describe("resolveTargetSibling", () => {
   let db: Database;
   beforeEach(() => { db = createTestDb(); });
   afterEach(() => { db.close(); });
@@ -588,11 +588,11 @@ describe("resolveTargetBroker", () => {
     db.run("INSERT INTO remote_peers (id, machine, tailscale_ip, pid, cwd, summary, registered_at, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       ["bet-target11", "node-b", "100.64.0.2", 1000, "/tmp", "", new Date().toISOString(), new Date().toISOString()]);
 
-    expect(resolveTargetBroker(db, "bet-target11", siblings)).toBe("http://100.64.0.2:7899");
+    expect(resolveTargetSibling(db, "bet-target11", siblings)?.url).toBe("http://100.64.0.2:7899");
   });
 
   it("returns null for unknown peer ID", () => {
-    expect(resolveTargetBroker(db, "xxx-unknown1", siblings)).toBeNull();
+    expect(resolveTargetSibling(db, "xxx-unknown1", siblings)).toBeNull();
   });
 
   // Regression: issue #17. A peer is visible in list_peers but every send_message
@@ -604,7 +604,7 @@ describe("resolveTargetBroker", () => {
     db.run("INSERT INTO remote_peers (id, machine, tailscale_ip, pid, cwd, summary, registered_at, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       ["win-8qp0moq4", "NODE-D", "100.64.0.4", 3000, "C:\\WINDOWS\\system32", "", new Date().toISOString(), new Date().toISOString()]);
 
-    expect(resolveTargetBroker(db, "win-8qp0moq4", lowercaseSiblings)).toBe("http://100.64.0.4:7899");
+    expect(resolveTargetSibling(db, "win-8qp0moq4", lowercaseSiblings)?.url).toBe("http://100.64.0.4:7899");
   });
 
   it("matches machine names case-insensitively regardless of which side is uppercase", () => {
@@ -612,6 +612,6 @@ describe("resolveTargetBroker", () => {
     db.run("INSERT INTO remote_peers (id, machine, tailscale_ip, pid, cwd, summary, registered_at, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       ["bet-mixed111", "node-b", "100.64.0.2", 4000, "/tmp", "", new Date().toISOString(), new Date().toISOString()]);
 
-    expect(resolveTargetBroker(db, "bet-mixed111", uppercaseSiblings)).toBe("http://100.64.0.2:7899");
+    expect(resolveTargetSibling(db, "bet-mixed111", uppercaseSiblings)?.url).toBe("http://100.64.0.2:7899");
   });
 });

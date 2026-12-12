@@ -23,6 +23,14 @@ export function describeSendOutcome(toId: string, result: SendResult): string {
   // still reports "accepted"). Check it first so a genuine remote push reads as
   // pushed, not as one of the queued cases below.
   if (result.delivery === "accepted") return `Sent to ${toId} (pushed)`;
+  // The sibling broker did not answer. The message is not delivered yet: this broker keeps it
+  // and sends it after its next successful gossip to that host.
+  if (result.delivery === "kept") {
+    return (
+      `Kept for ${toId}, not delivered yet: its host's broker did not answer, so this ` +
+      `broker keeps the message and delivers it when the link returns`
+    );
+  }
   if (result.routed === "remote") {
     if (result.poll_only === true) {
       return (

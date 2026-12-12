@@ -48,9 +48,16 @@ export function parseListPeersScope(
 // (a server that probes before list_peers must retire a broker that only knows the
 // delivery-draining /heartbeat route); to 10 for the repo_key field on /register and /list-peers
 // (a server that reports repo_key for worktree-aware repo scope must retire a broker that neither
-// stores nor queries it, or scope "repo" would keep splitting one repository's worktrees).
+// stores nor queries it, or scope "repo" would keep splitting one repository's worktrees); to 11
+// for the cross-machine outbox (a /forward-message carries a forward_id the receiving broker
+// deduplicates, and a /gossip reply reports the receiver's protocol_version, so a sender keeps a
+// failed forward only for a sibling that can deduplicate its retry).
 // server.ts requires at least this from a running broker.
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 11;
+
+// The first protocol whose /forward-message deduplicates by forward_id. A sending broker keeps a
+// failed forward for retry only when the sibling reported at least this on its last gossip reply.
+export const OUTBOX_PROTOCOL_VERSION = 11;
 
 // Urgency tiers arrived in protocol 4 (see the history above). A broker older than
 // this ignores the urgency field and keeps the old push-on-send behavior, so a
@@ -155,8 +162,10 @@ export interface SendResult {
   error?: string;
   routed?: "local" | "remote";
   // "accepted" = pushed into the recipient's live session; "queued" = left for
-  // their next check_messages. (No "injected": only these two states occur in M1.)
-  delivery?: "accepted" | "queued";
+  // their next check_messages; "kept" = a cross-machine send the sibling broker did not
+  // answer, held in this broker's outbox and sent after the next successful gossip to that
+  // sibling (not delivered yet).
+  delivery?: "accepted" | "queued" | "kept";
   // Only set for a remote (forwarded) send, and only meaningful when delivery is
   // "queued": true iff the remote host will never auto-push the row (its stored
   // push_after is NULL because it was floored or sent fyi, or the recipient is not
@@ -211,6 +220,16 @@ export interface ForwardMessageRequest {
   // Absent = "interrupt" (a pre-urgency sibling broker). The receiving broker applies
   // its own push_delay_ms; floor_remote_forwards overrides to never-push regardless.
   urgency?: Urgency;
+  // Identity of this forward, the same on every retry. A protocol-11 receiver inserts the
+  // message once per forward_id, so a retry after a lost reply does not deliver it twice.
+  // Absent from a pre-11 sender, whose forwards are inserted as before.
+  forward_id?: string;
+}
+
+export interface GossipResponse {
+  ok: boolean;
+  // Absent from a pre-11 broker, which the sender reads as "cannot deduplicate a retry".
+  protocol_version?: number;
 }
 
 export interface ForwardMessageResponse {
