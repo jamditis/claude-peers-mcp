@@ -73,6 +73,7 @@ import type {
   Urgency,
 } from "./shared/types.ts";
 import {
+  FORWARD_TIMEOUT_MS,
   LIST_PEERS_SCOPE_ERROR,
   OUTBOX_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
@@ -713,7 +714,6 @@ if (import.meta.main) {
   // --- Delivery context ---
   const LEASE_MS = 5_000;        // > the 2s tmux attempt timeout
   const TMUX_TIMEOUT_MS = 2_000;
-  const FORWARD_TIMEOUT_MS = 5_000; // abort bound on an outbound cross-machine forward fetch
   const MAX_HEARTBEAT_DRAIN = 50; // upper bound on tmux attempts per heartbeat; one attempt may be a batch
   const DEFERRAL_ESCALATION_CAP = DEFAULT_DEFERRAL_ESCALATION_CAP; // not-ready deferrals before a stuck pane escalates (#42)
   const PUSH_FAILURE_DEMOTION_CAP = DEFAULT_PUSH_FAILURE_DEMOTION_CAP; // failed pushes of one row before it goes poll-only (#70)

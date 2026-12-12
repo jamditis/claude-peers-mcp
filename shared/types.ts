@@ -59,6 +59,10 @@ export const PROTOCOL_VERSION = 11;
 // failed forward for retry only when the sibling reported at least this on its last gossip reply.
 export const OUTBOX_PROTOCOL_VERSION = 11;
 
+// Abort bound on a broker's outbound cross-machine /forward-message. A /send-message client must
+// wait longer than this, or it gives up before the broker reports a kept forward.
+export const FORWARD_TIMEOUT_MS = 5_000;
+
 // Urgency tiers arrived in protocol 4 (see the history above). A broker older than
 // this ignores the urgency field and keeps the old push-on-send behavior, so a
 // non-interrupt send to such a broker silently degrades to an interrupt (#30).
