@@ -230,7 +230,7 @@ async function brokerFixture() {
   };
   const launch = () => f.launch([process.execPath, join(root, "cli.ts"), "doorbell", peer.id, "--db-path", f.dbPath], 2);
   expect(await (await fetch(`${url}/health`)).json()).toMatchObject({
-    protocol_version: 10, capabilities: { drainedCounter: true },
+    protocol_version: PROTOCOL_VERSION, capabilities: { drainedCounter: true },
   });
   return { f, request, peer, poll, forward, launch };
 }
