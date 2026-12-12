@@ -1209,7 +1209,9 @@ if (import.meta.main) {
     };
     const canKeep = siblingCanDedupe(sibling.machine);
     // Keep the sender's order: while older mail to this sibling waits, a new send waits behind it.
-    if (canKeep && outboxHasRows.get(sibling.machine)) {
+    // Rows exist only for a sibling that was on protocol 11, so this holds after a restart too,
+    // before the first gossip reply tells this broker the sibling's protocol again.
+    if (outboxHasRows.get(sibling.machine)) {
       keepForward(forward, sibling.machine);
       return { ok: true, routed: "remote", delivery: "kept" };
     }

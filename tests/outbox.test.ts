@@ -6,7 +6,7 @@
 // answers gossip the way a pre-11 broker does.
 
 import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, describe as bunDescribe, expect, it } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe as bunDescribe, expect, it } from "bun:test";
 import { chmodSync, closeSync, constants, existsSync, mkdtempSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -119,6 +119,19 @@ async function linkUp(): Promise<void> {
 }
 
 const procs: any[] = [];
+
+function spawnBroker(cfg: string, db: string, path: string | undefined): any {
+  return Bun.spawn(["bun", "broker.ts"], {
+    env: { ...process.env, CLAUDE_PEERS_CONFIG: cfg, CLAUDE_PEERS_DB: db, PATH: path },
+    stdout: "ignore", stderr: "ignore",
+  });
+}
+
+async function healthy(port: number): Promise<void> {
+  await until(async () => {
+    try { return (await fetch(`http://127.0.0.1:${port}/health`)).ok; } catch { return false; }
+  }, Boolean, `broker on ${port}`);
+}
 let oldStub: ReturnType<typeof Bun.serve> | null = null;
 let oldGossip = 0;
 let sender = { id: "", token: "" };
@@ -170,17 +183,10 @@ describe("cross-machine outbox", () => {
     for (const [cfg, db, path] of [
       ["/tmp/config-outbox-a.json", A_DB, process.env.PATH],
       ["/tmp/config-outbox-b.json", B_DB, `${stubDir}:${process.env.PATH}`],
-    ]) {
-      procs.push(Bun.spawn(["bun", "broker.ts"], {
-        env: { ...process.env, CLAUDE_PEERS_CONFIG: cfg, CLAUDE_PEERS_DB: db, PATH: path },
-        stdout: "ignore", stderr: "ignore",
-      }));
+    ] as const) {
+      procs.push(spawnBroker(cfg, db, path));
     }
-    for (const port of [A_PORT, B_PORT]) {
-      await until(async () => {
-        try { return (await fetch(`http://127.0.0.1:${port}/health`)).ok; } catch { return false; }
-      }, Boolean, `broker on ${port}`);
-    }
+    for (const port of [A_PORT, B_PORT]) await healthy(port);
     sender = await register(A_PORT, { cwd: "/tmp/outbox-a" });
     recipient = await register(B_PORT, { cwd: "/tmp/outbox-b" });
     // A second live pid: a register with the recipient's pid would replace the recipient.
@@ -194,6 +200,16 @@ describe("cross-machine outbox", () => {
     );
     await linkUp();
   }, TEST_TIMEOUT_MS);
+
+  // The suite outlives the 45 s local-peer TTL, and a stale peer is not live: refresh each one.
+  beforeEach(async () => {
+    for (const [port, peer] of [[A_PORT, sender], [B_PORT, recipient], [B_PORT, quitter]] as const) {
+      await fetch(`http://127.0.0.1:${port}/heartbeat-probe`, {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${peer.token}` },
+        body: JSON.stringify({ id: peer.id }),
+      }).catch(() => {});
+    }
+  });
 
   afterAll(() => {
     for (const p of procs) p.kill();
@@ -227,6 +243,23 @@ describe("cross-machine outbox", () => {
     await until(() => outboxRows(), (n) => n === 0, "the outbox to empty");
     const messages = await poll(B_PORT, recipient);
     expect(messages.map((m) => m.text)).toEqual(["first", "second"]);
+  }, TEST_TIMEOUT_MS);
+
+  it("keeps kept rows ahead of a new send after the sender's broker restarts", async () => {
+    await linkUp();
+    stopProxy();
+    expect(await send("before restart")).toMatchObject({ ok: true, delivery: "kept" });
+    procs[0].kill();
+    await procs[0].exited;
+    startProxy();
+    procs[0] = spawnBroker("/tmp/config-outbox-a.json", A_DB, process.env.PATH);
+    await healthy(A_PORT);
+    // The new broker has not had a gossip reply yet, so it does not know B's protocol. The new
+    // send still waits behind the kept row.
+    expect(await send("after restart")).toMatchObject({ ok: true, delivery: "kept" });
+    await until(() => outboxRows(), (n) => n === 0, "the outbox to empty");
+    const messages = await poll(B_PORT, recipient);
+    expect(messages.map((m) => m.text)).toEqual(["before restart", "after restart"]);
   }, TEST_TIMEOUT_MS);
 
   it("tells the sender when the reply was lost and the recipient ended unread", async () => {
