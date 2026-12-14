@@ -221,9 +221,11 @@ export function readDoorbellCounters(dbPath: string, id: string): { db_path: str
   return { db_path: resolve(dbPath), mark: readDoorbell(dbPath, id, 0), drained: readDrainedDoorbell(dbPath, id) };
 }
 
-function canonicalDbPath(dbPath: string): string {
-  let path = resolve(dbPath);
-  try { path = realpathSync(path); } catch { /* an absent file keeps its resolved name */ }
+// The marker directory, not the database file: doorbellDir appends to the configured name, so a
+// database symlink still leaves two distinct marker directories.
+function canonicalMarkerDir(dbPath: string): string {
+  let path = resolve(doorbellDir(dbPath));
+  try { path = realpathSync(path); } catch { /* an absent directory keeps its resolved name */ }
   return process.platform === "win32" ? path.replaceAll("\\", "/").toLowerCase() : path;
 }
 
@@ -239,7 +241,7 @@ export function copyDoorbellCounters(
   dbPath: string, id: string, counters: { db_path: string; mark: number; drained: number } | undefined,
 ): void {
   if (!counters || typeof counters.db_path !== "string") return; // an older broker sends none
-  if (canonicalDbPath(dbPath) === canonicalDbPath(counters.db_path)) return;
+  if (canonicalMarkerDir(dbPath) === canonicalMarkerDir(counters.db_path)) return;
   if (Number.isSafeInteger(counters.mark) && counters.mark > 0) writeDoorbell(dbPath, id, counters.mark);
   if (Number.isSafeInteger(counters.drained) && counters.drained > 0) writeDrainedDoorbell(dbPath, id, counters.drained);
 }

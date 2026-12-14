@@ -29,7 +29,7 @@ import { handleTool } from "./shared/tool-results.ts";
 import { MCP_SERVER_INFO, MCP_SERVER_INSTRUCTIONS, MCP_TOOLS } from "./shared/mcp-contract.ts";
 import { getGitRoot, getRepoKey } from "./shared/repo-key.ts";
 import { buildAutoSummary } from "./shared/summarize.ts";
-import { copyDoorbellCounters } from "./shared/notify.ts";
+import { copyDoorbellCounters, removeDoorbell } from "./shared/notify.ts";
 import type {
   HeartbeatResponse,
   PeerId,
@@ -177,6 +177,9 @@ async function registerWithBroker(): Promise<{ previousId: PeerId | null }> {
   );
   myId = registration.id;
   myAuthToken = registration.token;
+  // A marker this server copied for the old id outlives the broker's own removal (#146), and
+  // its managed watcher exits 4 only once the marker is gone.
+  if (previousId && previousId !== myId) removeDoorbell(resolve(myCwd, config.db_path), previousId);
   return { previousId };
 }
 
