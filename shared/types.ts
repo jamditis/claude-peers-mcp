@@ -140,6 +140,18 @@ export interface HeartbeatRequest {
   id: PeerId;
 }
 
+// The broker's own doorbell counters for the caller. The session copies them into the marker
+// its recipe names, which need not be the broker's file (#146).
+export interface DoorbellCounters {
+  mark: number;
+  drained: number;
+}
+
+export interface HeartbeatResponse {
+  ok: boolean;
+  doorbell?: DoorbellCounters;
+}
+
 export interface SetSummaryRequest {
   id: PeerId;
   summary: string;
@@ -204,6 +216,7 @@ export interface PeekMessagesResponse {
   // Highest pending row id, or null when count is 0. Matches the doorbell marker counter, so a
   // watcher can use it as the baseline to arm with.
   max_id: number | null;
+  doorbell?: DoorbellCounters;
 }
 
 // --- Federation types ---

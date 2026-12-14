@@ -215,6 +215,26 @@ export function readDrainedDoorbell(dbPath: string, id: string): number {
   return readCounter(path === null ? null : `${path}.drained`, 0);
 }
 
+/** The broker's counters for one recipient, as /heartbeat and /peek return them. */
+export function readDoorbellCounters(dbPath: string, id: string): { mark: number; drained: number } {
+  return { mark: readDoorbell(dbPath, id, 0), drained: readDrainedDoorbell(dbPath, id) };
+}
+
+/**
+ * Session side: copy the broker's counters into the marker this session's recipe names (#146).
+ * That file is the broker's own only when both resolve the same db_path. A broker started by
+ * another OS user, or under another CLAUDE_PEERS_DB, rings a file this session's watcher never
+ * reads, and may not be readable by it at all. Both writes clamp, so on a shared file this is
+ * a no-op, and a stale copy can never lower a counter the broker has already advanced.
+ */
+export function copyDoorbellCounters(
+  dbPath: string, id: string, counters: { mark: number; drained: number } | undefined,
+): void {
+  if (!counters) return; // an older broker sends none
+  if (Number.isSafeInteger(counters.mark) && counters.mark > 0) writeDoorbell(dbPath, id, counters.mark);
+  if (Number.isSafeInteger(counters.drained) && counters.drained > 0) writeDrainedDoorbell(dbPath, id, counters.drained);
+}
+
 /**
  * Drop a recipient's marker when its peer is removed (graceful exit, same-pid re-register, or
  * the dead-pid sweep), so stale markers do not accumulate. Best-effort; a missing file is fine.

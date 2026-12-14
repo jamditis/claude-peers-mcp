@@ -51,7 +51,7 @@ import {
 } from "./delivery.ts";
 import { loadConfig, type SiblingConfig } from "./shared/config.ts";
 import { displaySessionName } from "./shared/format-peers.ts";
-import { DOORBELL_METADATA_LIMIT, readDoorbell, removeDoorbell, writeDoorbell, writeDrainedDoorbell } from "./shared/notify.ts";
+import { DOORBELL_METADATA_LIMIT, readDoorbell, readDoorbellCounters, removeDoorbell, writeDoorbell, writeDrainedDoorbell } from "./shared/notify.ts";
 import { getRepoKey } from "./shared/repo-key.ts";
 import type {
   ControlPlaneRequest,
@@ -1459,7 +1459,7 @@ if (import.meta.main) {
   // learn its own id (echoed back) and the baseline to arm a watcher with.
   function handlePeek(body: PeekMessagesRequest): PeekMessagesResponse {
     const row = peekPending.get(body.id) as { count: number; max_id: number | null };
-    return { id: body.id, count: row.count, max_id: row.max_id };
+    return { id: body.id, count: row.count, max_id: row.max_id, doorbell: readDoorbellCounters(DB_PATH, body.id) };
   }
 
   function handlePollMessages(body: PollMessagesRequest): PollMessagesResponse {
@@ -1698,7 +1698,7 @@ if (import.meta.main) {
             if (drained === MAX_HEARTBEAT_DRAIN) {
               console.error(`[claude-peers broker] heartbeat drain hit the ${MAX_HEARTBEAT_DRAIN}-attempt cap for ${body.id}; backlog continues next heartbeat`);
             }
-            return Response.json({ ok: true });
+            return Response.json({ ok: true, doorbell: readDoorbellCounters(DB_PATH, body.id) });
           }
           case "/set-summary":
             updateSummary.run(body.summary, body.id);
