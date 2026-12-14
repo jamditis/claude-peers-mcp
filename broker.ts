@@ -1489,7 +1489,7 @@ if (import.meta.main) {
     const lastRead = messages.at(-1)?.id ?? 0;
     writeDrainedDoorbell(DB_PATH, body.id, pending.length === messages.length
       ? Math.max(lastRead, readDoorbell(DB_PATH, body.id, 0)) : lastRead);
-    return { messages };
+    return { messages, doorbell: readDoorbellCounters(DB_PATH, body.id) };
   }
 
   // --- Gossip loop ---

@@ -1,6 +1,8 @@
 import { formatMessages } from "./format-messages.ts";
 import { formatPeerList } from "./format-peers.ts";
+import { resolve } from "node:path";
 import { doorbellRecipe } from "./doorbell-session.ts";
+import { copyDoorbellCounters } from "./notify.ts";
 import { handleSendMessageTool } from "./send-message.ts";
 import { parseListPeersScope } from "./types.ts";
 import type { Peer, PollMessagesResponse, PeekMessagesResponse } from "./types.ts";
@@ -112,6 +114,8 @@ export async function handleTool(name: string, args: unknown, context: ToolConte
       }
       try {
         const result = await brokerFetch<PollMessagesResponse>("/poll-messages", { id: myId });
+        // A drain the broker records in another file must reach this session's marker too (#146).
+        if (context.doorbell) copyDoorbellCounters(resolve(myCwd, context.doorbell.dbPath), myId, result.doorbell);
         return { content: [{ type: "text" as const, text: formatMessages(result.messages) }] };
       } catch (e) {
         return {

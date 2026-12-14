@@ -140,9 +140,11 @@ export interface HeartbeatRequest {
   id: PeerId;
 }
 
-// The broker's own doorbell counters for the caller. The session copies them into the marker
-// its recipe names, which need not be the broker's file (#146).
+// The broker's own doorbell counters for the caller and the db_path its markers live under. A
+// session whose own db_path names a different file copies them into the marker its recipe
+// names (#146).
 export interface DoorbellCounters {
+  db_path: string;
   mark: number;
   drained: number;
 }
@@ -197,6 +199,7 @@ export interface PollMessagesRequest {
 
 export interface PollMessagesResponse {
   messages: Message[];
+  doorbell?: DoorbellCounters;
 }
 
 // A non-consuming, recipient-scoped read of the caller's own backlog: the read equivalent of

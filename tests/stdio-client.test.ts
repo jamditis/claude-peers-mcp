@@ -4,6 +4,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { readDoorbell, readDrainedDoorbell } from "../shared/notify.ts";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 const root = resolve(import.meta.dir, "..");
@@ -187,6 +188,8 @@ test.skipIf(process.platform === "win32")("a recipe watcher wakes when the broke
     reader.releaseLock();
     expect(await proc.exited).toBe(0);
     expect(toolText(await receiver.callTool({ name: "check_messages", arguments: {} }))).toContain("rung elsewhere");
+    // The drain reaches the session's file too, so a manual re-arm does not wake for read mail.
+    expect(readDrainedDoorbell(sessionDb, id)).toBe(readDoorbell(sessionDb, id));
   } finally {
     if (watcher && watcher.exitCode === null) watcher.kill();
     await watcher?.exited;
