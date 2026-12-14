@@ -24,8 +24,8 @@
 // floor. The marker carries no message body, so the watcher reads only this signal, never the
 // SQLite store directly, and stays decoupled from the messages schema.
 
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import type { Urgency } from "./types.ts";
 
 // Peer ids are `${id_prefix}-${alnum}` (see generatePeerId), and id_prefix is copied verbatim
@@ -213,6 +213,37 @@ export function writeDrainedDoorbell(dbPath: string, id: string, seq: number): b
 export function readDrainedDoorbell(dbPath: string, id: string): number {
   const path = doorbellPath(dbPath, id);
   return readCounter(path === null ? null : `${path}.drained`, 0);
+}
+
+/** The broker's counters for one recipient, as /heartbeat, /peek and /poll-messages return them. */
+export function readDoorbellCounters(dbPath: string, id: string): { db_path: string; mark: number; drained: number } {
+  // Resolved here, in the broker's working directory, so a relative CLAUDE_PEERS_DB compares truly.
+  return { db_path: resolve(dbPath), mark: readDoorbell(dbPath, id, 0), drained: readDrainedDoorbell(dbPath, id) };
+}
+
+// The marker directory, not the database file: doorbellDir appends to the configured name, so a
+// database symlink still leaves two distinct marker directories.
+function canonicalMarkerDir(dbPath: string): string {
+  let path = resolve(doorbellDir(dbPath));
+  try { path = realpathSync(path); } catch { /* an absent directory keeps its resolved name */ }
+  return process.platform === "win32" ? path.replaceAll("\\", "/").toLowerCase() : path;
+}
+
+/**
+ * Session side: copy the broker's counters into the marker this session's recipe names (#146).
+ * A broker started by another OS user, or under another CLAUDE_PEERS_DB, rings a file this
+ * session's watcher never reads, and may not be allowed to read. When both paths name the same
+ * file, the broker stays its only writer: a second writer could read it mid-truncate and put an
+ * older counter back over a newer one. Both writes clamp, so a stale copy cannot lower the
+ * session's own file.
+ */
+export function copyDoorbellCounters(
+  dbPath: string, id: string, counters: { db_path: string; mark: number; drained: number } | undefined,
+): void {
+  if (!counters || typeof counters.db_path !== "string") return; // an older broker sends none
+  if (canonicalMarkerDir(dbPath) === canonicalMarkerDir(counters.db_path)) return;
+  if (Number.isSafeInteger(counters.mark) && counters.mark > 0) writeDoorbell(dbPath, id, counters.mark);
+  if (Number.isSafeInteger(counters.drained) && counters.drained > 0) writeDrainedDoorbell(dbPath, id, counters.drained);
 }
 
 /**

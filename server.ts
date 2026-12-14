@@ -11,7 +11,7 @@
  *   { "claude-peers": { "command": "bun", "args": ["./server.ts"] } }   // .mcp.json
  */
 
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -29,7 +29,9 @@ import { handleTool } from "./shared/tool-results.ts";
 import { MCP_SERVER_INFO, MCP_SERVER_INSTRUCTIONS, MCP_TOOLS } from "./shared/mcp-contract.ts";
 import { getGitRoot, getRepoKey } from "./shared/repo-key.ts";
 import { buildAutoSummary } from "./shared/summarize.ts";
+import { copyDoorbellCounters, removeDoorbell } from "./shared/notify.ts";
 import type {
+  HeartbeatResponse,
   PeerId,
   RegisterRequest,
   RegisterResponse,
@@ -175,6 +177,9 @@ async function registerWithBroker(): Promise<{ previousId: PeerId | null }> {
   );
   myId = registration.id;
   myAuthToken = registration.token;
+  // A marker this server copied for the old id outlives the broker's own removal (#146), and
+  // its managed watcher exits 4 only once the marker is gone.
+  if (previousId && previousId !== myId) removeDoorbell(resolve(myCwd, config.db_path), previousId);
   return { previousId };
 }
 
@@ -321,7 +326,12 @@ async function main() {
   heartbeatTimer = setInterval(async () => {
     if (myId) {
       try {
-        await brokerFetch("/heartbeat", { id: myId });
+        const id = myId;
+        const beat = await brokerFetch<HeartbeatResponse>("/heartbeat", { id });
+        // The broker may ring a marker file other than the one this session's recipe names,
+        // for example when another OS user started it (#146). Copy its counters across so the
+        // watcher wakes within one heartbeat. A re-registration mid-call leaves the old id alone.
+        if (id === myId) copyDoorbellCounters(resolve(myCwd, config.db_path), id, beat.doorbell);
       } catch {
         // Non-critical
       }
