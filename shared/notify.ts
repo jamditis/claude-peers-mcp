@@ -217,7 +217,8 @@ export function readDrainedDoorbell(dbPath: string, id: string): number {
 
 /** The broker's counters for one recipient, as /heartbeat, /peek and /poll-messages return them. */
 export function readDoorbellCounters(dbPath: string, id: string): { db_path: string; mark: number; drained: number } {
-  return { db_path: dbPath, mark: readDoorbell(dbPath, id, 0), drained: readDrainedDoorbell(dbPath, id) };
+  // Resolved here, in the broker's working directory, so a relative CLAUDE_PEERS_DB compares truly.
+  return { db_path: resolve(dbPath), mark: readDoorbell(dbPath, id, 0), drained: readDrainedDoorbell(dbPath, id) };
 }
 
 function canonicalDbPath(dbPath: string): string {
