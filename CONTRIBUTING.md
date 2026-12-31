@@ -114,7 +114,7 @@ Linting is [Biome](https://biomejs.dev) `2.4.16` (pinned exact in `devDependenci
 - **One logical change per PR.** Land a feature with its tests; file unrelated findings as separate issues instead of widening the PR.
 - **Reference the issue** a PR closes (`Closes #N`) when there is one.
 - **Make CI green before requesting review.** Run the four checks listed above locally first and satisfy the repository's current merge requirements.
-- Update the README, `CLAUDE.md`, and `CHANGELOG.md` when a change affects setup, behavior, or the public surface. Stale docs are worse than no docs.
+- Update the README, `docs/`, and `CHANGELOG.md` when a change affects setup, behavior, or the public surface. Stale docs are worse than no docs.
 
 ## Post-bootstrap npm publisher review
 

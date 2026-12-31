@@ -14,7 +14,7 @@ describe("MCP compatibility contract", () => {
   it("keeps current protocol references aligned with the executable constant", () => {
     const references = [
       ["../README.md", `currently \`${PROTOCOL_VERSION}\``],
-      ["../CLAUDE.md", `PROTOCOL_VERSION = ${PROTOCOL_VERSION}`],
+      ["../docs/architecture.md", `PROTOCOL_VERSION = ${PROTOCOL_VERSION}`],
       ["../docs/compatibility.md", `current broker protocol is ${PROTOCOL_VERSION}`],
       ["../docs/operations.md", `current broker protocol is ${PROTOCOL_VERSION}`],
     ] as const;
