@@ -23,8 +23,8 @@ Public beta install, delivery, and federation reports use the GitHub issue forms
 
 ## Design rules
 
-- `check_messages` is the one path that consumes mail. The doorbell only notifies; its marker files hold counters and classification, never message bodies.
-- Every mutating control-plane call needs the peer's capability token. No read route returns a token.
+- Mail is consumed only by `check_messages` and `cli.ts check`. The doorbell only notifies; its marker files hold counters and classification, never message bodies.
+- Every mutating control-plane call needs the peer's capability token. The exceptions are `/register`, `/retire`, `/gossip`, `/forward-message` and the `CLAUDE_PEERS_ALLOW_UNSIGNED=1` upgrade grace for a pre-v3 row. No read route returns a token.
 - `doctor` is read-only and never prints a token, message text, lease token or environment value.
 - The five MCP tools and their schemas are a public contract that `tests/compatibility.test.ts` pins.
 
